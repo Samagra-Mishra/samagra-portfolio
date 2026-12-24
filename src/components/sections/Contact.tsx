@@ -43,6 +43,16 @@ export function Contact() {
     setStatus('sending');
     setErrorMessage('');
 
+    if (!supabase) {
+      const mailto = `mailto:${PROFILE.email}?subject=${encodeURIComponent(
+        `[Portfolio] ${payload.subject}`,
+      )}&body=${encodeURIComponent(`${payload.message}\n\n— ${payload.name} (${payload.email})`)}`;
+      window.location.href = mailto;
+      setStatus('success');
+      form.reset();
+      return;
+    }
+
     const { error } = await supabase.from('contact_messages').insert(payload);
 
     if (error) {
