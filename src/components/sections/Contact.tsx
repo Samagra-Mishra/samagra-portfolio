@@ -1,11 +1,13 @@
-import { useState, type FormEvent } from 'react';
-import { supabase } from '@/lib/supabase';
+import { useRef, useState, type FormEvent } from 'react';
 import { AlertCircle, CheckCircle2, Loader2, Linkedin, Mail, MapPin, Send } from 'lucide-react';
 import { Reveal } from '@/components/ui/Reveal';
 import { SectionHeading } from '@/components/ui/SectionHeading';
 import { PROFILE } from '@/data/portfolio';
 
 type Status = 'idle' | 'sending' | 'success' | 'error';
+
+const FORMSPREE_ENDPOINT = 'https://formspree.io/f/xnpvlqvq';
+const MIN_FILL_TIME_MS = 3000;
 
 const CONTACT_LINKS = [
   {
@@ -21,9 +23,13 @@ const CONTACT_LINKS = [
 export function Contact() {
   const [status, setStatus] = useState<Status>('idle');
   const [errorMessage, setErrorMessage] = useState('');
+  const mountedAt = useRef(Date.now());
+  const submitted = useRef(false);
 
   async function handleSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
+    if (submitted.current || status === 'sending') return;
+
     const form = e.currentTarget;
     const data = new FormData(form);
 
@@ -39,34 +45,54 @@ export function Contact() {
       setErrorMessage('Please fill in every field before sending.');
       return;
     }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(payload.email)) {
+      setStatus('error');
+      setErrorMessage('Please enter a valid email address.');
+      return;
+    }
 
-    setStatus('sending');
-    setErrorMessage('');
-
-    if (!supabase) {
-      const mailto = `mailto:${PROFILE.email}?subject=${encodeURIComponent(
-        `[Portfolio] ${payload.subject}`,
-      )}&body=${encodeURIComponent(`${payload.message}\n\n— ${payload.name} (${payload.email})`)}`;
-      window.location.href = mailto;
+    // Spam protection: hidden honeypot field plus a minimum fill time.
+    const honeypot = String(data.get('_gotcha') ?? '').trim();
+    const filledTooFast = Date.now() - mountedAt.current < MIN_FILL_TIME_MS;
+    if (honeypot || filledTooFast) {
       setStatus('success');
       form.reset();
       return;
     }
 
-    const { error } = await supabase.from('contact_messages').insert(payload);
+    setStatus('sending');
+    setErrorMessage('');
 
-    if (error) {
+    try {
+      const response = await fetch(FORMSPREE_ENDPOINT, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({
+          name: payload.name,
+          email: payload.email,
+          subject: payload.subject,
+          message: payload.message,
+          _replyto: payload.email,
+        }),
+      });
+      const result = (await response.json().catch(() => null)) as { ok?: boolean } | null;
+
+      if (response.ok && result?.ok) {
+        submitted.current = true;
+        setStatus('success');
+        form.reset();
+      } else {
+        setStatus('error');
+        setErrorMessage(
+          response.status === 429
+            ? 'Too many messages sent recently. Please try again a little later or email me directly.'
+            : 'Something went wrong while sending your message. Please email me directly instead.',
+        );
+      }
+    } catch {
       setStatus('error');
-      setErrorMessage(
-        error.message.includes('row-level security') || error.message.includes('check constraint')
-          ? 'Please check your fields — the name, email, subject and message all need valid values.'
-          : 'Something went wrong while sending your message. Please email me directly instead.',
-      );
-      return;
+      setErrorMessage('Network problem — your message was not sent. Please check your connection and try again, or email me directly.');
     }
-
-    setStatus('success');
-    form.reset();
   }
 
   const inputClass =
@@ -133,6 +159,12 @@ export function Contact() {
           {/* Form */}
           <Reveal delay={120}>
             <form onSubmit={handleSubmit} className="glass rounded-2xl p-7 sm:p-8" noValidate>
+              {/* Honeypot: invisible to humans, tempting to spam bots */}
+              <div aria-hidden="true" className="absolute left-[-9999px] top-[-9999px] h-0 w-0 overflow-hidden opacity-0">
+                <label htmlFor="contact-gotcha">Leave this field empty</label>
+                <input id="contact-gotcha" type="text" name="_gotcha" tabIndex={-1} autoComplete="off" />
+              </div>
+
               <div className="grid gap-5 sm:grid-cols-2">
                 <div>
                   <label htmlFor="contact-name" className="mb-2 block text-xs font-semibold uppercase tracking-widest text-slate-400">
@@ -186,7 +218,7 @@ export function Contact() {
 
               <button
                 type="submit"
-                disabled={status === 'sending'}
+                disabled={status === 'sending' || status === 'success'}
                 className="mt-6 inline-flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-sky-500 to-cyan-500 px-6 py-3.5 text-sm font-semibold text-navy-950 shadow-lg shadow-sky-500/25 transition-all hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-60 sm:w-auto"
               >
                 {status === 'sending' ? (
